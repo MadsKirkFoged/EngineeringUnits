@@ -6,6 +6,14 @@
 
     Shipped in the package (build/ and buildTransitive/) and imported by Directory.Build.targets for project references.
   -->
+  <!--
+    unknown.ToString() prints its unit because the analyzer redirects the call at compile time (C# interceptors) to code it
+    generates in this namespace. The compiler only allows that in namespaces a project lists here.
+  -->
+  <PropertyGroup>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);EngineeringUnits.Fast.Generated</InterceptorsNamespaces>
+  </PropertyGroup>
+
   <Target Name="EngineeringUnitsFastRequireAnalyzer" BeforeTargets="CoreCompile"
           Condition="'$(EngineeringUnitsFastAllowNoAnalyzer)' != 'true'">
     <Error Code="EUF1000"

@@ -22,6 +22,8 @@
   <ItemGroup>
     <!-- Runs the analyzer on this project and makes sure it is built before packing -->
     <ProjectReference Include="..\EngineeringUnits.Analyzers.Fast\EngineeringUnits.Analyzers.Fast.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <!-- Its code fixes (the editor only); a separate assembly because they need Roslyn's Workspaces layer -->
+    <ProjectReference Include="..\EngineeringUnits.CodeFixes.Fast\EngineeringUnits.CodeFixes.Fast.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
@@ -32,6 +34,9 @@
   <!-- Ship the analyzer inside the package: without it there is NO unit checking at all -->
   <Target Name="IncludeAnalyzerInPackage" BeforeTargets="_GetPackageFiles">
     <MSBuild Projects="..\EngineeringUnits.Analyzers.Fast\EngineeringUnits.Analyzers.Fast.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_FastAnalyzer" />
+    </MSBuild>
+    <MSBuild Projects="..\EngineeringUnits.CodeFixes.Fast\EngineeringUnits.CodeFixes.Fast.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
       <Output TaskParameter="TargetOutputs" ItemName="_FastAnalyzer" />
     </MSBuild>
     <ItemGroup>

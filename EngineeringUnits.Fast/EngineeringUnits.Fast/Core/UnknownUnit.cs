@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Globalization;
 
 namespace EngineeringUnits.Fast;
@@ -59,11 +60,29 @@ public readonly struct UnknownUnit : IEquatable<UnknownUnit>, IFormattable
     public override bool Equals(object? obj) => obj is UnknownUnit other && Equals(other);
     public override int GetHashCode() => _si.GetHashCode();
 
-    /// <summary>Prints the SI value followed by [?]: the unit is not known at runtime.</summary>
+    /// <summary>
+    /// Prints the SI value and its unit, e.g. "6 W" for <c>(massFlow * enthalpy).ToString()</c>.<br></br>
+    /// The value itself does not know its unit. The analyzer does, at compile time, and it redirects every ToString call
+    /// on an <see cref="UnknownUnit"/> to <see cref="ToStringWithUnit"/> with that unit (C# interceptors). A call it can't
+    /// redirect prints [?] and is reported as EUF0010: one on a value whose unit it can't follow, and every way into text
+    /// that is not a call on the value (<c>$"{x}"</c>, <c>"" + x</c>, <c>Console.WriteLine(x)</c>) - write <c>x.ToString()</c> there.
+    /// </summary>
     public override string ToString() => ToString(null, null);
+    /// <inheritdoc cref="ToString()"/>
     public string ToString(string? format) => ToString(format, null);
+    /// <inheritdoc cref="ToString()"/>
     public string ToString(IFormatProvider formatProvider) => ToString(null, formatProvider);
 
+    /// <inheritdoc cref="ToString()"/>
     public string ToString(string? format, IFormatProvider? formatProvider)
         => QuantityFormatter.Format(_si, "[?]", format, formatProvider);   // same formats as a quantity: S4, V4 (number only), U (unit only)
+
+    /// <summary>
+    /// Prints the SI value followed by <paramref name="unit"/>. This is what a ToString call on an <see cref="UnknownUnit"/>
+    /// is redirected to, with the unit the analyzer worked out. Not meant to be called by hand; if it is, <paramref name="unit"/>
+    /// must be exactly the constant the analyzer expects for this value (EUF0011), so it can't print a wrong unit.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public string ToStringWithUnit(string unit, string? format, IFormatProvider? formatProvider)
+        => QuantityFormatter.Format(_si, unit, format, formatProvider);
 }

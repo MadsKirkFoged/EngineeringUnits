@@ -25,6 +25,11 @@ internal static class AnalyzerVerifier
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
             .ToImmutableArray());
 
+    /// <summary>What the snippets are compiled against - for the generator and code fix tests, which compile their own.</summary>
+    public static ImmutableArray<MetadataReference> References => AllReferences.Value;
+
+    public static ImmutableArray<MetadataReference> ReferencesExceptFast => ReferencesWithoutFast.Value;
+
     private static readonly Lazy<ImmutableArray<MetadataReference>> ReferencesWithoutFast = new(() =>
         AllReferences.Value
             .Where(r => !Path.GetFileName(r.Display!).StartsWith("EngineeringUnits", StringComparison.OrdinalIgnoreCase))
@@ -92,6 +97,11 @@ internal static class AnalyzerVerifier
     {
         var compilation = Compile(WrapBody(body), referenceFast: true, "Snippet.cs");
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+
+        // C# 14 words "no such member" as CS9286 (it mentions extension members), earlier compilers as CS1061
+        if (anyOfErrorIds.Contains("CS1061"))
+            anyOfErrorIds = [.. anyOfErrorIds, "CS9286"];
+
         Assert.IsTrue(errors.Any(e => anyOfErrorIds.Contains(e.Id)), string.Join(", ", errors));
     }
 

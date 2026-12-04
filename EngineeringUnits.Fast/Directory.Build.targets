@@ -24,6 +24,10 @@
       <ProjectReference Include="$(MSBuildThisFileDirectory)EngineeringUnits.Analyzers.Fast\EngineeringUnits.Analyzers.Fast.csproj"
                         OutputItemType="Analyzer"
                         ReferenceOutputAssembly="false" />
+      <!-- The code fixes that go with it (used by the editor only) -->
+      <ProjectReference Include="$(MSBuildThisFileDirectory)EngineeringUnits.CodeFixes.Fast\EngineeringUnits.CodeFixes.Fast.csproj"
+                        OutputItemType="Analyzer"
+                        ReferenceOutputAssembly="false" />
     </ItemGroup>
   </Target>
 

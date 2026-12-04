@@ -16,8 +16,12 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <!-- Keep this low: the analyzer only loads in compilers at least this new (4.8 = .NET 8 SDK / VS 17.8) -->
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
+    <!--
+      Keep this low: the analyzer only loads in compilers at least this new (4.14 = .NET 9.0.300 SDK / VS 17.14).
+      4.14 is the first version in which the interceptor API the print generator needs (GetInterceptableLocation) is stable.
+      Consumers need C# 14 anyway, which is Roslyn 5.0.
+    -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

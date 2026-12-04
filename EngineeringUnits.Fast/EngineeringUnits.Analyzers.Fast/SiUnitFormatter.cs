@@ -66,7 +66,7 @@ internal static class SiUnitFormatter
         return $"{numerator}/{denominator}";
     }
 
-    private static string ResolveSiSymbol(int enumValue, Dictionary<int, string> enumValueToName)
+    internal static string ResolveSiSymbol(int enumValue, Dictionary<int, string> enumValueToName)
     {
         if (enumValueToName.TryGetValue(enumValue, out var name) &&
             BaseNameToSiSymbol.TryGetValue(name, out var sym))

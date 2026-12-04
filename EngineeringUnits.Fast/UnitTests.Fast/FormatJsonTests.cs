@@ -28,11 +28,12 @@ public class FormatTests
         Assert.AreEqual("1 ft", Length.FromFoot(1).ToString(LengthUnit.Foot));
     }
 
+    // The value is only a double; the analyzer knows the unit and redirects the call (see UnknownUnitPrintTests)
     [TestMethod]
-    public void UnknownPrintsItsSIValueOnly()
+    public void UnknownPrintsItsSIValueAndUnit()
     {
         var text = (MassFlow.FromKilogramPerSecond(2) * Enthalpy.FromJoulePerKilogram(3)).ToString();
-        Assert.AreEqual("6 [?]", text);
+        Assert.AreEqual("6 W", text);
     }
 
     [TestMethod]

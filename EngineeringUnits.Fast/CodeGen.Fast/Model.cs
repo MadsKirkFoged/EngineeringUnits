@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Reflection;
 using EngineeringUnits;
+using EngineeringUnits.Units;
 using Fractions;
 
 namespace CodeGen.Fast;
@@ -40,6 +41,12 @@ internal sealed record QuantityDef(string Name, Dim Dim, List<UnitDef> Units, Ty
 }
 
 internal sealed record ConstantDef(string Name, string? QuantityName, Dim Dim, double SI, string? Summary);
+
+/// <summary>
+/// How an UnknownUnit of one dimension is printed: <see cref="Symbol"/> is what EngineeringUnits prints for it.
+/// <see cref="Quantity"/> stands for the dimension - the quantity EngineeringUnits picks for it, when Fast has that one.
+/// </summary>
+internal sealed record SymbolDef(QuantityDef Quantity, string Symbol, string? OriginalPick, IReadOnlyList<QuantityDef> SameDimension);
 
 internal static class Model
 {
@@ -374,6 +381,74 @@ internal static class Model
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// For every dimension that has a named quantity: the unit EngineeringUnits prints for an UnknownUnit of that dimension
+    /// (it looks for a quantity with the same unit - Force * Length prints "J", not "N·m"). Fast prints the same text.
+    /// </summary>
+    public static List<SymbolDef> ReadUnknownUnitSymbols(List<QuantityDef> quantities)
+    {
+        var result = new List<SymbolDef>();
+
+        foreach (var group in quantities.GroupBy(q => q.Dim.Key))
+        {
+            var members = group.ToList();
+            var probe = Probe(members[0].Dim);
+
+            // What a user sees: "1 W". The number is always 1 here, the rest is the unit ("" for a plain number)
+            var text = probe.ToString();
+            if (text != "1" && !text.StartsWith("1 ", StringComparison.Ordinal))
+                throw new InvalidOperationException($"[{members[0].Dim.Key}]: EngineeringUnits prints an UnknownUnit of 1 as '{text}' - expected '1 <unit>'");
+            var symbol = text.Substring(1).Trim();
+
+            var pick = probe.IntelligentCast()?.GetType().Name;
+            var quantity = members.FirstOrDefault(q => q.Name == pick) ?? members[0];
+
+            if (quantity.Name != pick)
+                Log.Add($"Note UnknownUnit [{DimText(members[0].Dim)}]: EngineeringUnits prints it as {pick ?? "no quantity"} ('{symbol}'), which Fast doesn't have - the symbol is used with {quantity.Name}'s dimension");
+            else if (quantity.Units[0].Symbol != symbol)
+                Log.Add($"Note UnknownUnit [{DimText(members[0].Dim)}]: EngineeringUnits prints '{symbol}', the SI symbol of {quantity.Name} is '{quantity.Units[0].Symbol}'");
+
+            result.Add(new SymbolDef(quantity, symbol, pick, members));
+        }
+
+        return result;
+
+        static string DimText(Dim dim) => dim.Terms.Count == 0 ? "dimensionless" : dim.Key;
+    }
+
+    // The value 1 of a dimension, made of SI base units only: what a Fast UnknownUnit is, seen from EngineeringUnits
+    private static UnknownUnit Probe(Dim dim)
+    {
+        UnknownUnit? value = null;
+
+        foreach (var (baseName, exponent) in dim.Terms)
+        {
+            var unit = new UnknownUnit(1.0, BaseSI(baseName));
+            for (int i = 0; i < Math.Abs(exponent); i++)
+            {
+                value = value is null
+                    ? (exponent > 0 ? unit : 1.0 / unit)
+                    : (exponent > 0 ? value * unit : value / unit);
+            }
+        }
+
+        var meter = new UnknownUnit(1.0, LengthUnit.SI.Unit);
+        return value ?? (meter / meter)!;
+
+        static UnitSystem BaseSI(string baseName) => Enum.Parse<BaseunitType>(baseName) switch
+        {
+            BaseunitType.time => DurationUnit.SI.Unit,
+            BaseunitType.length => LengthUnit.SI.Unit,
+            BaseunitType.mass => MassUnit.SI.Unit,
+            BaseunitType.electricCurrent => ElectricCurrentUnit.SI.Unit,
+            BaseunitType.temperature => TemperatureUnit.SI.Unit,
+            BaseunitType.amountOfSubstance => AmountOfSubstanceUnit.SI.Unit,
+            BaseunitType.luminousIntensity => LuminousIntensityUnit.SI.Unit,
+            BaseunitType.Cost => CostUnit.SI.Unit,
+            var other => throw new InvalidOperationException($"No SI base unit for {other}"),
+        };
     }
 
     public static string Num(double d)

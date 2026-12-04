@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -25,6 +27,12 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
     public const string EUF0007 = "EUF0007"; // can't verify (fail closed)
     public const string EUF0008 = "EUF0008"; // dynamic
     public const string EUF0009 = "EUF0009"; // EngineeringUnits -> Fast (info)
+    public const string EUF0010 = "EUF0010"; // UnknownUnit printed without its unit (warning)
+    public const string EUF0011 = "EUF0011"; // ToStringWithUnit with the wrong unit text
+
+    /// <summary>On an EUF0010 diagnostic that the code fix can solve by calling .ToString() on the value.</summary>
+    public const string FixProperty = "EUFix";
+    public const string FixWithToString = "ToString";
 
     internal const string Namespace = "EngineeringUnits.Fast";
     private const string UnitDimensionAttributeName = Namespace + ".UnitDimensionAttribute";
@@ -81,8 +89,39 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         Category, DiagnosticSeverity.Info, isEnabledByDefault: true,
         description: "EngineeringUnits converts every quantity implicitly to its Fast struct (null stays null), so a project can move to Fast while the code around it doesn't. Each conversion reads an EngineeringUnits object: set 'dotnet_diagnostic.EUF0009.severity = warning' in .editorconfig to list every place that still takes EngineeringUnits values.");
 
+    private static readonly DiagnosticDescriptor PrintRule = new(EUF0010,
+        "EngineeringUnits.Fast UnknownUnit printed without its unit",
+        "This UnknownUnit prints as '[?]': {0}",
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true,
+        description: "At runtime an UnknownUnit is only a double. Its unit is known at compile time, and every unknown.ToString(...) call is redirected to print it (C# interceptors). A string interpolation, a string concatenation and a value handed to a formatting method as 'object' (Console.WriteLine, string.Format, a params object[]) are not method calls on the UnknownUnit, so nothing can redirect them: call .ToString() on the value there. A value whose unit the analyzer can't follow prints '[?]' in any case.");
+
+    private static readonly DiagnosticDescriptor UnitTextRule = new(EUF0011,
+        "EngineeringUnits.Fast wrong unit text",
+        "The unit text must be the constant \"{1}\" for this value, got {0}",
+        Category, DiagnosticSeverity.Error, isEnabledByDefault: true,
+        description: "ToStringWithUnit prints the text it is given. It is meant for the generated interceptors, which pass the unit the analyzer worked out; a call written by hand must pass exactly that text.");
+
+    private static readonly ImmutableDictionary<string, string?> ToStringFix =
+        ImmutableDictionary<string, string?>.Empty.Add(FixProperty, FixWithToString);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(
-        ConversionRule, AddSubtractRule, CompareRule, NumberCastRule, SameDimensionRule, RootRule, UnverifiedRule, DynamicRule, ClassicConversionRule);
+        ConversionRule, AddSubtractRule, CompareRule, NumberCastRule, SameDimensionRule, RootRule, UnverifiedRule, DynamicRule, ClassicConversionRule,
+        PrintRule, UnitTextRule);
+
+    /// <summary>The unit inference for a compilation, or null when it doesn't reference EngineeringUnits.Fast.</summary>
+    internal static Inference? CreateInference(Compilation compilation)
+    {
+        var unitDimension = compilation.GetTypeByMetadataName(UnitDimensionAttributeName);
+        var unknown = compilation.GetTypeByMetadataName(UnknownTypeName);
+        if (unitDimension is null || unknown is null)
+            return null;
+
+        return new Inference(
+            unitDimension,
+            unknown,
+            compilation.GetTypeByMetadataName(SameDimensionAttributeName),
+            compilation.GetTypeByMetadataName(DimensionOfAttributeName));
+    }
 
     public override void Initialize(AnalysisContext context)
     {
@@ -95,17 +134,12 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
             var compilation = start.Compilation;
 
             // Projects that don't reference EngineeringUnits.Fast pay nothing
-            var unitDimension = compilation.GetTypeByMetadataName(UnitDimensionAttributeName);
-            var unknown = compilation.GetTypeByMetadataName(UnknownTypeName);
-            if (unitDimension is null || unknown is null)
+            var inference = CreateInference(compilation);
+            if (inference is null)
                 return;
 
             var names = SiUnitFormatter.BuildEnumValueToNameMap(compilation);
-            var a = new Analysis(new Inference(
-                unitDimension,
-                unknown,
-                compilation.GetTypeByMetadataName(SameDimensionAttributeName),
-                compilation.GetTypeByMetadataName(DimensionOfAttributeName)), names);
+            var a = new Analysis(inference, names, UnitText.Create(compilation, inference));
 
             start.RegisterOperationAction(a.AnalyzeConversion, OperationKind.Conversion);
             start.RegisterOperationAction(a.AnalyzeBinary, OperationKind.Binary);
@@ -118,13 +152,15 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
             start.RegisterOperationAction(a.AnalyzeArgument, OperationKind.Argument);
             start.RegisterOperationAction(a.AnalyzeReturn, OperationKind.Return);
             start.RegisterOperationAction(a.AnalyzeDeconstruction, OperationKind.DeconstructionAssignment);
+            // Syntax, not IInterpolationOperation: with a custom interpolated string handler the holes are plain method calls
+            start.RegisterSyntaxNodeAction(a.AnalyzeInterpolation, SyntaxKind.Interpolation);
         });
     }
 
     // ======================================================================================================
     // Checks
     // ======================================================================================================
-    private sealed class Analysis(Inference inference, Dictionary<int, string> names)
+    private sealed class Analysis(Inference inference, Dictionary<int, string> names, UnitText text)
     {
         private string Si(DimVector d) => SiUnitFormatter.FormatAsSi(d.Terms, names);
 
@@ -202,6 +238,15 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         public void AnalyzeBinary(OperationAnalysisContext c)
         {
             var bin = (IBinaryOperation)c.Operation;
+
+            // EUF0010: "Q = " + unknown
+            if (IsStringConcatenation(bin.OperatorMethod, bin.OperatorKind, bin.Type))
+            {
+                CheckPrintedOperand(c, bin.LeftOperand, "string concatenation doesn't know its unit");
+                CheckPrintedOperand(c, bin.RightOperand, "string concatenation doesn't know its unit");
+                return;
+            }
+
             if (!inference.IsFastOperator(bin.OperatorMethod) || !inference.TakesOnlyUnitValues(bin.OperatorMethod!))
                 return;
 
@@ -237,6 +282,14 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         public void AnalyzeCompound(OperationAnalysisContext c)
         {
             var op = (ICompoundAssignmentOperation)c.Operation;
+
+            // EUF0010: text += unknown
+            if (IsStringConcatenation(op.OperatorMethod, op.OperatorKind, op.Type))
+            {
+                CheckPrintedOperand(c, op.Value, "string concatenation doesn't know its unit");
+                return;
+            }
+
             if (!inference.IsFastOperator(op.OperatorMethod))
                 return;
 
@@ -289,6 +342,141 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
             }
 
             CheckEqualsCompareTo(c, inv);
+            CheckPrintCall(c, inv);
+        }
+
+        // ---------------- EUF0010 + EUF0011: an UnknownUnit turned into text ----------------
+        // unknown.ToString(...) is redirected by the print generator to print the unit - when the unit is known. The rest is
+        // reported here: a ToString() the generator has to leave alone, and the ways into text that are not a call on the value.
+        private void CheckPrintCall(OperationAnalysisContext c, IInvocationOperation inv)
+        {
+            var kind = PrintCalls.Classify(inv.TargetMethod, inference);
+            if (kind == PrintKind.None)
+                return;
+
+            // "this" is only possible inside UnknownUnit itself
+            var receiver = PrintCalls.Receiver(inv);
+            if (receiver is null or IInstanceReferenceOperation)
+                return;
+
+            var r = inference.Infer(receiver);
+            if (r.Kind == Kind.Reported)
+                return;
+
+            if (kind != PrintKind.WithUnit)
+            {
+                if (r.Kind == Kind.Unknown)
+                    Report(c, PrintRule, inv, r.Why!);
+                return;
+            }
+
+            // unknown.ToStringWithUnit("W", ...) prints what it is given, so it must be given the unit of the value
+            if (r.Kind == Kind.Unknown)
+            {
+                Report(c, UnverifiedRule, receiver, "?", r.Why!);
+                return;
+            }
+
+            var unit = inv.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value;
+            if (unit is null)
+                return;
+
+            var expected = text.For(r.Dim);
+            if (unit.ConstantValue is { HasValue: true, Value: string given })
+            {
+                if (!string.Equals(given, expected, StringComparison.Ordinal))
+                    Report(c, UnitTextRule, unit, $"\"{given}\"", expected);
+            }
+            else
+                Report(c, UnitTextRule, unit, "a text that is not a constant", expected);
+        }
+
+        private bool IsStringConcatenation(IMethodSymbol? method, BinaryOperatorKind kind, ITypeSymbol? type)
+            => kind == BinaryOperatorKind.Add && type?.SpecialType == SpecialType.System_String && !inference.IsFastOperator(method);
+
+        // $"{unknown}"
+        public void AnalyzeInterpolation(SyntaxNodeAnalysisContext c)
+        {
+            var hole = (InterpolationSyntax)c.Node;
+            if (!inference.IsUnknown(c.SemanticModel.GetTypeInfo(hole.Expression, c.CancellationToken).Type))
+                return;
+
+            // {(a * b)}: brackets have no operation of their own
+            var expression = hole.Expression;
+            while (expression is ParenthesizedExpressionSyntax { Expression: var inner })
+                expression = inner;
+
+            if (c.SemanticModel.GetOperation(expression, c.CancellationToken) is { } value)
+                ReportPrinted(c.ReportDiagnostic, value, "a string interpolation doesn't know its unit");
+        }
+
+        // Console.WriteLine(unknown), string.Format("{0}", unknown), log.Info("...", unknown): boxed on the way into text.
+        // Only where the value is certain to be formatted: any other method that takes an object (Assert.IsNull, a
+        // dictionary, ...) may never print it, and what it does print is an honest [?].
+        private void CheckBoxedArgument(OperationAnalysisContext c, IArgumentOperation arg)
+        {
+            var parameter = arg.Parameter!;
+            if (!parameter.IsParams && !IsTextType(parameter.ContainingSymbol?.ContainingType))
+                return;
+
+            // Comparisons have their own checks (EUF0003)
+            if (parameter.ContainingSymbol?.Name is "Equals" or "ReferenceEquals" or "CompareTo" or "Compare")
+                return;
+
+            // params object[] / params ReadOnlySpan<object>: every value on its own
+            var values = arg.Value switch
+            {
+                IArrayCreationOperation { Initializer: { } initializer } when parameter.IsParams => initializer.ElementValues,
+                ICollectionExpressionOperation collection when parameter.IsParams => collection.Elements,
+                _ => ImmutableArray.Create(arg.Value),
+            };
+
+            foreach (var value in values)
+            {
+                if (value is IConversionOperation { IsImplicit: true, OperatorMethod: null, Type.IsReferenceType: true })
+                {
+                    var asType = value.Type!.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                    CheckPrintedOperand(c, value, $"passed as '{asType}' its unit is lost");
+                }
+            }
+        }
+
+        // The types whose object parameters end up as text. A params object[] is formatted wherever it is declared.
+        private static bool IsTextType(INamedTypeSymbol? type)
+        {
+            for (; type is not null; type = type.BaseType)
+            {
+                if (type.Name is "Console" or "String" or "Convert" && type.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true })
+                    return true;
+                if (type.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" or "System.Diagnostics.Debug" or "System.Diagnostics.Trace")
+                    return true;
+            }
+            return false;
+        }
+
+        private void CheckPrintedOperand(OperationAnalysisContext c, IOperation operand, string how)
+        {
+            var value = inference.Unwrap(operand);
+            if (inference.IsUnknown(value.Type))
+                ReportPrinted(c.ReportDiagnostic, value, how);
+        }
+
+        private void ReportPrinted(Action<Diagnostic> report, IOperation value, string how)
+        {
+            var r = inference.Infer(value);
+            switch (r.Kind)
+            {
+                case Kind.Known:
+                    var symbol = text.For(r.Dim);
+                    var printsAs = symbol.Length == 0 ? "to print it as a plain number" : $"to print [{symbol}]";
+                    report(Diagnostic.Create(PrintRule, value.Syntax.GetLocation(), ToStringFix, $"{how} - call .ToString() on it {printsAs}"));
+                    break;
+
+                // Not even .ToString() can print a unit the analyzer can't follow
+                case Kind.Unknown:
+                    report(Diagnostic.Create(PrintRule, value.Syntax.GetLocation(), r.Why!));
+                    break;
+            }
         }
 
         // length.Equals(mass) / length.CompareTo(mass) bind to the object overloads: false or an exception at runtime.
@@ -412,8 +600,14 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         public void AnalyzeArgument(OperationAnalysisContext c)
         {
             var arg = (IArgumentOperation)c.Operation;
-            if (arg.Parameter is null || arg.ArgumentKind == ArgumentKind.DefaultValue || !inference.IsUnknown(arg.Parameter.Type))
+            if (arg.Parameter is null || arg.ArgumentKind == ArgumentKind.DefaultValue)
                 return;
+
+            if (!inference.IsUnknown(arg.Parameter.Type))
+            {
+                CheckBoxedArgument(c, arg);
+                return;
+            }
 
             // Foo(ref _power): the callee can write any unit into a [UnitDimension] member
             if (arg.Parameter.RefKind is RefKind.Ref or RefKind.Out && inference.TryGetDeclaredDimension(arg.Value, out var member))
@@ -510,7 +704,7 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         public static readonly Inferred AlreadyReported = new(Kind.Reported, default, null);
     }
 
-    private sealed class MethodRules(ImmutableArray<string?> sameDimensionGroups, string? resultParameter, string? powerParameter, int root)
+    internal sealed class MethodRules(ImmutableArray<string?> sameDimensionGroups, string? resultParameter, string? powerParameter, int root)
     {
         public static readonly MethodRules None = new(default, null, null, 1);
         public ImmutableArray<string?> SameDimensionGroups { get; } = sameDimensionGroups;
@@ -520,7 +714,8 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
         public int Root { get; } = root;
     }
 
-    private sealed class Inference
+    // Internal: the print generator infers the unit of a value the same way the analyzer does
+    internal sealed class Inference
     {
         private readonly INamedTypeSymbol _unitDimension;
         private readonly INamedTypeSymbol _unknown;
@@ -540,6 +735,9 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
             _sameDimension = sameDimension;
             _dimensionOf = dimensionOf;
         }
+
+        /// <summary>The UnknownUnit type of this compilation.</summary>
+        public INamedTypeSymbol Unknown => _unknown;
 
         // ---------- Types ----------
         private static ITypeSymbol UnwrapNullable(ITypeSymbol type)
@@ -704,6 +902,15 @@ public sealed class FastDimensionAnalyzer : DiagnosticAnalyzer
                         && TryGetAttributeDimension(prop.GetAttributes(), out var vd))
                         return Inferred.Of(vd);
                     return Inferred.Unproven(NoUnit("parameter", p.Parameter.Name, p.Parameter.Type));
+
+                // maybe?.ToString(): inside the ?. the value is the one before it
+                case IConditionalAccessInstanceOperation instance:
+                    for (IOperation child = instance, parent = instance.Parent!; parent is not null; child = parent, parent = parent.Parent!)
+                    {
+                        if (parent is IConditionalAccessOperation access && ReferenceEquals(access.WhenNotNull, child))
+                            return Infer(access.Operation);
+                    }
+                    break;
 
                 case IDefaultValueOperation or IObjectCreationOperation:
                     return Inferred.Unproven("this UnknownUnit is created without any unit information");

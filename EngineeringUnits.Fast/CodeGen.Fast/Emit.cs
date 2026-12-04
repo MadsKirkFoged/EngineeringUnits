@@ -619,6 +619,25 @@ internal static class Emit
         return sb.ToString();
     }
 
+    public static string UnknownUnitSymbols(List<SymbolDef> symbols)
+    {
+        var sb = new StringBuilder(Header);
+        sb.AppendLine("""
+            using EngineeringUnits.Fast;
+
+            // How an UnknownUnit is printed: with the unit EngineeringUnits prints for a value of that dimension.
+            // One line per dimension that has a named quantity; every other dimension prints its SI base units ("(m⁵·kg)/s³").
+            // The analyzer reads these at compile time - at runtime an UnknownUnit is only a double, so the unit text is put
+            // into the code that prints it. Nothing reads them at runtime.
+
+            """);
+
+        foreach (var s in symbols)
+            sb.AppendLine($"[assembly: UnknownUnitSymbol(typeof({s.Quantity.Name}), {Str(s.Symbol)})]");
+
+        return sb.ToString();
+    }
+
     public static string Catalog(List<QuantityDef> quantities)
     {
         var sb = new StringBuilder(Header);

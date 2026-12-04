@@ -38,6 +38,10 @@ foreach (var q in quantities)
 Write(Path.Combine(libOut, "Constants.g.cs"), Emit.Constants(constants));
 Write(Path.Combine(libOut, "Quantities.g.cs"), Emit.Catalog(quantities));
 
+// The unit an UnknownUnit of each dimension is printed with - read by the analyzer, which redirects unknown.ToString()
+var symbols = Model.ReadUnknownUnitSymbols(quantities);
+Write(Path.Combine(libOut, "UnknownUnitSymbols.g.cs"), Emit.UnknownUnitSymbols(symbols));
+
 // Between EngineeringUnits and Fast: the implicit conversions and ToFast() / ToClassic(), in EngineeringUnits itself (net10.0 only)
 var classicOut = Path.Combine(solution, "..", "EngineeringUnits", "FastConversions");
 Directory.CreateDirectory(classicOut);
@@ -61,6 +65,11 @@ report.AppendLine();
 report.AppendLine("Implicit conversions, like in EngineeringUnits: " + string.Join(", ", quantities.SelectMany(q => quantities
     .Where(a => string.CompareOrdinal(q.Name, a.Name) < 0 && Model.HasImplicitConversion(q, a))
     .Select(a => $"{q.Name} <-> {a.Name}"))) + ". All other aliases convert explicitly.");
+report.AppendLine();
+report.AppendLine("## How an UnknownUnit is printed");
+report.AppendLine($"The unit EngineeringUnits prints for a value of that dimension: {symbols.Count} dimensions have a named quantity. Where several quantities share a dimension:");
+foreach (var s in symbols.Where(s => s.SameDimension.Count > 1))
+    report.AppendLine($"- {string.Join(", ", s.SameDimension.Select(q => q.Name))}: '{s.Symbol}' ({s.OriginalPick ?? "no quantity"})");
 report.AppendLine();
 report.AppendLine("## Currency units: the exchange rate is read at every conversion (ExchangeRates)");
 foreach (var line in Model.CurrencyUnits)

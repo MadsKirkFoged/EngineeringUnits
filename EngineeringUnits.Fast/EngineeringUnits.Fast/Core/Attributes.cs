@@ -37,6 +37,29 @@ public sealed class UnitDimensionAttribute : Attribute
 }
 
 /// <summary>
+/// How an <see cref="UnknownUnit"/> is printed: one with the dimension of <see cref="Quantity"/> prints <see cref="Symbol"/>,
+/// e.g. W for the dimension of Power. One per dimension that has a named quantity, generated from what EngineeringUnits
+/// prints for such a value.<br></br>
+/// Read at compile time: an <see cref="UnknownUnit"/> is only a double at runtime, so the analyzer puts the unit text
+/// into the code that prints it. Nothing reads these at runtime.
+/// </summary>
+[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
+public sealed class UnknownUnitSymbolAttribute : Attribute
+{
+    public UnknownUnitSymbolAttribute(Type quantity, string symbol)
+    {
+        Quantity = quantity;
+        Symbol = symbol;
+    }
+
+    /// <summary>A quantity with the dimension this symbol is for.</summary>
+    public Type Quantity { get; }
+
+    /// <summary>The SI symbol, e.g. "W". Empty for a value without a unit.</summary>
+    public string Symbol { get; }
+}
+
+/// <summary>
 /// The ISO 4217 code of a currency unit, e.g. "EUR" on <c>CostUnit.Euro</c>. Like in EngineeringUnits,
 /// <see cref="UnitTypebase.GetUnitByString{T}"/> (and so <c>AddUnit</c>) accepts it next to the unit's name:
 /// <c>price.AddUnit&lt;CostUnit&gt;("DKK")</c>.

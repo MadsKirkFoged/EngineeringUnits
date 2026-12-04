@@ -23,6 +23,22 @@
 
 Implicit conversions, like in EngineeringUnits: Dimensionless <-> Ratio, Enthalpy <-> SpecificEnergy, SpecificEntropy <-> SpecificHeatCapacity. All other aliases convert explicitly.
 
+## How an UnknownUnit is printed
+The unit EngineeringUnits prints for a value of that dimension: 82 dimensions have a named quantity. Where several quantities share a dimension:
+- Angle, BitRate, Dimensionless, Information, Level, PipeSize, Ratio: '' (Ratio)
+- ApparentEnergy, Energy, ReactiveEnergy, Torque: 'J' (Energy)
+- ApparentPower, Power, ReactivePower: 'W' (Power)
+- Area, VolumePerLength: 'm²' (Area)
+- Enthalpy, SpecificEnergy: 'J/kg' (SpecificEnergy)
+- Force, TorquePerLength: 'N' (Force)
+- ForceChangeRate, LinearPowerDensity: 'N/s' (ForceChangeRate)
+- ForcePerLength, Irradiation: 'J/m²' (Irradiation)
+- Frequency, RotationalSpeed: 'Hz' (Frequency)
+- HeatFlux, Irradiance: 'W/m²' (HeatFlux)
+- LuminousFlux, LuminousIntensity: 'cd' (LuminousFlux)
+- PowerDensity, PressureChangeRate: 'W/m³' (PowerDensity)
+- SpecificEntropy, SpecificHeatCapacity: 'J/kg·K' (SpecificEntropy)
+
 ## Currency units: the exchange rate is read at every conversion (ExchangeRates)
 - AreaCost.EuroPerSquareMeter [€/m²]: the Euro rate
 - Cost.Euro [€]: the Euro rate
